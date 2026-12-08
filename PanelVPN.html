@@ -1,0 +1,312 @@
+<!doctype html><html lang="hi"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no,viewport-fit=cover">
+<title>Panel VPN</title>
+<style>
+:root{color-scheme:dark}
+*{box-sizing:border-box}
+html,body{margin:0;min-height:100%;background:#0e0a16;color:#fff;font-family:system-ui,sans-serif}
+main{max-width:460px;margin:0 auto;padding:18px 16px 40px;display:grid;gap:14px}
+h1{font-size:18px;margin:4px 0 0;color:#7dff9a}
+.card{background:#1b1426;border:1px solid #6b5a80;border-radius:12px;padding:14px;display:grid;gap:10px}
+label{font-size:12px;opacity:.8;display:grid;gap:4px}
+input,select{padding:10px;border-radius:8px;border:1px solid #5a4a70;background:#0e0a16;color:#fff;font-size:15px;width:100%}
+button{padding:11px;border-radius:9px;border:1px solid #888;background:#222;color:#fff;font-size:14px}
+#big{height:120px;width:120px;border-radius:50%;justify-self:center;font-size:16px;font-weight:700;border:3px solid #7dff9a;background:#14301f}
+#big.on{background:#6b1d1d;border-color:#ff7a7a}
+#st{text-align:center;font-size:14px}
+#stats{text-align:center;font-size:12px;opacity:.75;min-height:16px}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+small{opacity:.65;font-size:11px;line-height:1.4}
+#err{color:#ff7a7a;font-size:12px;text-align:center;min-height:14px}
+</style></head><body>
+<main>
+ <h1>Panel VPN</h1>
+ <div class="card">
+  <button id="big" type="button">CONNECT</button>
+  <div id="st">Band</div><div id="stats"></div><div id="err"></div>
+ </div>
+ <div class="card">
+  <b style="font-size:13px">SOCKS5 server</b>
+  <div class="row">
+   <label>IP address<input id="host" inputmode="decimal" autocomplete="off" placeholder="127.0.0.1"></label>
+   <label>Port<input id="port" inputmode="numeric" placeholder="1080"></label>
+  </div>
+  <div class="row">
+   <label>Username (optional)<input id="user" autocomplete="off"></label>
+   <label>Password (optional)<input id="pass" type="password" autocomplete="off"></label>
+  </div>
+  <div class="row">
+   <label>UDP<select id="udp"><option value="udp">udp</option><option value="tcp">udp-in-tcp</option></select></label>
+   <label>MTU<input id="mtu" inputmode="numeric" placeholder="8500"></label>
+  </div>
+  <label>VPN se bahar rakhne wale apps (package, comma se)<input id="excl" autocomplete="off" placeholder="com.example.socksapp"></label>
+  <small>Server ka IP address (hostname nahi). Agar SOCKS5 server isi phone ke kisi dusre app me chal raha hai (127.0.0.1), to uska package upar daalo, warna traffic loop ho jayega. Apna app apne aap bahar rehta hai.</small>
+ </div>
+ <div class="card">
+  <button id="batt" type="button">Background ke liye battery limit hatao</button>
+  <small>Phone band/lock hone ya app piche jane par bhi VPN notification ke saath chalta rahega. Kuch phones (Xiaomi, Oppo, Vivo, Samsung) me "Autostart / Unrestricted battery" bhi manually ON karna padta hai.</small>
+  <button id="lock" type="button">Panel lock (password dobara maangega)</button>
+ </div>
+</main>
+<script>
+/* GodPanel v1 — apne Three.js games ke liye drop-in "Panel" (sirf apne bnaye games me use karo)
+ *
+ * Kya karta hai:
+ *  1) Enemy ke upar box (deewar ke peeche bhi) + naam + doori + head dot
+ *  2) Aim lock: fire par sabse paas wale enemy ke HEAD par lock
+ *  3) Password se on/off. Pehli baar password set hota hai, phir har baar on karne par poochta hai.
+ *     Panel kabhi save nahi hota: page reload = OFF.
+ *
+ * Kaise lagayein (3 steps):
+ *  <script src="panel.js"><\/script>   // ya poora file apne index.html ke script me paste karo
+ *
+ *  GodPanel.init({
+ *    THREE: THREE,                       // tumhara three.js
+ *    camera: camera,                     // game ka camera
+ *    getPlayer:  () => ({ x, y, z }),    // player ke pair ki position
+ *    getEnemies: () => enemies.map(e => ({ ref: e, x: e.x, y: e.y, z: e.z, name: e.name, alive: !e.dead })),
+ *                                         // x,y,z = enemy ke PAIR (feet) ki position
+ *    height: 1.8,                        // enemy ki lambai (optional)
+ *    headY: 1.55                         // pair se head ki unchai (optional)
+ *  });
+ *
+ *  - Har frame renderer.render(...) ke BAAD:   GodPanel.draw();
+ *  - Settings me button:   settingsDiv.appendChild(GodPanel.makeButton());
+ *  - Fire function me (goli chalane se pehle):
+ *        var t = GodPanel.target();         // null agar panel off ya koi enemy nahi
+ *        if (t) { aimAt(t.head.x, t.head.y, t.head.z);  killEnemy(t.ref); }   // head par goli = enemy khatam
+ *  - (optional) camera bhi ghumana ho to har frame fire dabe hone par:
+ *        GodPanel.steer(dt, yaw, pitch, function (ny, np) { yaw = ny; pitch = np; });
+ *        (yaw/pitch ka convention: camera direction = (-sin yaw*cos pitch, -sin pitch, -cos yaw*cos pitch);
+ *         tumhare game me alag ho to GodPanel.target() ka head point lekar apna formula lagao)
+ */
+(function (root) {
+  var P = { on: false, cfg: null, cv: null, ctx: null, KEY: 'godpanel-pw', opt: { aim: false, esp: false, run: false, fly: false, free: false }, vy: 0 };
+
+  function sha256(str) {
+    var K = [], H = [], i, j, p = 0, isP = {}; for (var c = 2; p < 64; c++) if (!isP[c]) { for (i = 0; i < 313; i += c) isP[i] = c; K[p] = (Math.pow(c, 1 / 3) * 4294967296) | 0; H[p++] = (Math.pow(c, 0.5) * 4294967296) | 0; } H = H.slice(0, 8);
+    var m = unescape(encodeURIComponent(str)) + '\x80', w = [], l = m.length; while (m.length % 64 - 56) m += '\x00';
+    for (i = 0; i < m.length; i++) { j = m.charCodeAt(i); w[i >> 2] |= j << ((3 - i) % 4) * 8; } w[w.length] = ((l - 1) * 8 / 4294967296) | 0; w[w.length] = ((l - 1) * 8) | 0;
+    function R(a, b) { return (a >>> b) | (a << (32 - b)); }
+    for (j = 0; j < w.length;) { var W = w.slice(j, j += 16), h0 = H.slice(0), t; for (i = 0; i < 64; i++) { var w15 = W[i - 15], w2 = W[i - 2], a = h0[0], e = h0[4];
+        var t1 = h0[7] + (R(e, 6) ^ R(e, 11) ^ R(e, 25)) + ((e & h0[5]) ^ (~e & h0[6])) + K[i] + (W[i] = i < 16 ? W[i] : (W[i - 16] + (R(w15, 7) ^ R(w15, 18) ^ (w15 >>> 3)) + W[i - 7] + (R(w2, 17) ^ R(w2, 19) ^ (w2 >>> 10))) | 0);
+        var t2 = (R(a, 2) ^ R(a, 13) ^ R(a, 22)) + ((a & h0[1]) ^ (a & h0[2]) ^ (h0[1] & h0[2])); h0 = [(t1 + t2) | 0].concat(h0); h0[4] = (h0[4] + t1) | 0; h0.length = 8; }
+      for (i = 0; i < 8; i++) H[i] = (H[i] + h0[i]) | 0; }
+    var out = ''; for (i = 0; i < 8; i++) for (j = 3; j + 1; j--) { var b = (H[i] >> (j * 8)) & 255; out += (b < 16 ? 0 : '') + b.toString(16); } return out;
+  }
+  function hv(v) { return sha256('godpanel|' + v); }
+  P.HASH = ''; /* optional: apne password ka hash yaha daalo (README dekho). Khaali = pehli baar khud set */
+  function pw() { if (P.HASH) return P.HASH; try { return localStorage.getItem(P.KEY) || ''; } catch (e) { return ''; } }
+  function setPw(v) { try { localStorage.setItem(P.KEY, hv(v)); } catch (e) {} }
+  P.hashOf = hv;
+
+  P.init = function (cfg) {
+    P.cfg = cfg; cfg.height = cfg.height || 1.8; cfg.headY = cfg.headY || 1.55;
+    if (!P.cv) {
+      var c = document.createElement('canvas');
+      c.style.cssText = 'position:fixed;left:0;top:0;width:100vw;height:100vh;z-index:50;pointer-events:none';
+      document.body.appendChild(c); P.cv = c; P.ctx = c.getContext('2d');
+    }
+    P._ui();
+    return P;
+  };
+
+  P._ui = function () {
+    if (document.getElementById('gp-box')) return;
+    var d = document.createElement('div'); d.id = 'gp-box';
+    d.style.cssText = 'position:fixed;inset:0;z-index:999;background:rgba(0,0,0,.72);display:none;align-items:center;justify-content:center;font-family:system-ui,sans-serif';
+    d.innerHTML = '<div style="background:#1b1426;border:1px solid #6b5a80;border-radius:12px;padding:16px;width:min(320px,86vw);display:grid;gap:10px;color:#fff"><b id="gp-t">Panel</b><input id="gp-in" type="password" placeholder="Password" autocomplete="off" style="padding:10px;border-radius:8px;border:1px solid #f4c04e;background:#0e0a16;color:#fff;font-size:16px"><div id="gp-m" style="color:#ff7a7a;font-size:12px;min-height:14px"></div><div style="display:flex;gap:8px;justify-content:flex-end"><button id="gp-no" type="button">Cancel</button><button id="gp-ok" type="button">OK</button></div></div>';
+    document.body.appendChild(d);
+  };
+
+  P.ask = function (done) {
+    var box = document.getElementById('gp-box'), inp = document.getElementById('gp-in'), saved = pw();
+    document.getElementById('gp-t').textContent = saved ? 'Panel password daalo' : 'Pehli baar: naya password set karo';
+    document.getElementById('gp-m').textContent = ''; inp.value = ''; box.style.display = 'flex'; setTimeout(function () { try { inp.focus(); } catch (e) {} }, 50);
+    function close() { box.style.display = 'none'; }
+    function ok() {
+      var v = inp.value;
+      if (!saved) { if (v.length < 6) { document.getElementById('gp-m').textContent = 'Kam se kam 6 akshar (lamba rakho)'; return; } setPw(v); close(); done(true); return; }
+      if (hv(v) === saved) { close(); done(true); } else { document.getElementById('gp-m').textContent = 'Galat password'; inp.value = ''; }
+    }
+    document.getElementById('gp-ok').onclick = ok;
+    document.getElementById('gp-no').onclick = function () { close(); done(false); };
+    inp.onkeydown = function (e) { e.stopPropagation(); if (e.key === 'Enter') ok(); };
+  };
+
+  P.toggle = function (cb) {
+    if (P.on) { P.on = false; P.opt = { aim: false, esp: false, run: false, fly: false, free: false }; P.vy = 0; P.clear(); P.menu(false); cb && cb(false); return; }
+    P.ask(function (ok) { if (ok) { P.on = true; P.menu(true); } cb && cb(P.on); });
+  };
+
+  /* password ke baad ye menu aata hai: Aimbot (head), Enemy Box, Run fast, Fly. Har ek ON/OFF. */
+  P.menu = function (show) {
+    var m = document.getElementById('gp-menu');
+    if (!show) { if (m) m.style.display = 'none'; var ud = document.getElementById('gp-ud'); if (ud) ud.style.display = 'none'; return; }
+    if (!m) {
+      m = document.createElement('div'); m.id = 'gp-menu';
+      m.style.cssText = 'position:fixed;left:8px;top:64px;z-index:998;background:rgba(15,10,25,.88);border:1px solid #6b5a80;border-radius:10px;padding:8px;display:grid;gap:6px;font:12px system-ui,sans-serif;color:#fff;min-width:150px';
+      m.innerHTML = '<b style="color:#7dff9a">PANEL</b>';
+      [['aim', 'Aimbot (head)'], ['esp', 'Enemy box'], ['run', 'Run fast'], ['fly', 'Fly'], ['free', 'Free store']].forEach(function (r) {
+        var b = document.createElement('button'); b.type = 'button'; b.style.cssText = 'padding:7px 10px;border-radius:7px;border:1px solid #888;background:#222;color:#fff;font-size:12px;text-align:left';
+        function lab() { b.textContent = r[1] + ': ' + (P.opt[r[0]] ? 'ON' : 'OFF'); b.style.background = P.opt[r[0]] ? '#1d6b36' : '#222'; }
+        lab(); b.onclick = function () { P.opt[r[0]] = !P.opt[r[0]]; lab(); if (r[0] === 'fly') P.flyUI(P.opt.fly); }; m.appendChild(b);
+      });
+      var lk = document.createElement('button'); lk.type = 'button'; lk.textContent = 'Lock / band karo'; lk.style.cssText = 'padding:7px 10px;border-radius:7px;border:1px solid #a33;background:#400;color:#fff;font-size:12px';
+      lk.onclick = function () { P.toggle(); }; m.appendChild(lk); document.body.appendChild(m);
+    }
+    m.style.display = 'grid';
+  };
+  /* Fly ke liye upar/niche ke 2 chhote button (screen ke right-side) */
+  P.flyUI = function (on) {
+    var u = document.getElementById('gp-ud');
+    if (!u) {
+      u = document.createElement('div'); u.id = 'gp-ud'; u.style.cssText = 'position:fixed;right:150px;top:40%;z-index:998;display:grid;gap:8px';
+      [['\u25B2', 1], ['\u25BC', -1]].forEach(function (r) {
+        var b = document.createElement('button'); b.type = 'button'; b.textContent = r[0]; b.style.cssText = 'width:52px;height:52px;border-radius:50%;border:2px solid #7dff9a;background:rgba(0,0,0,.5);color:#fff;font-size:20px;touch-action:none';
+        var on1 = function (e) { P.vy = r[1]; e.preventDefault(); }, off1 = function (e) { P.vy = 0; e.preventDefault(); };
+        b.addEventListener('touchstart', on1, { passive: false }); b.addEventListener('touchend', off1); b.addEventListener('touchcancel', off1);
+        b.addEventListener('mousedown', on1); b.addEventListener('mouseup', off1); b.addEventListener('mouseleave', off1); u.appendChild(b);
+      });
+      document.body.appendChild(u);
+    }
+    u.style.display = on ? 'grid' : 'none'; if (!on) P.vy = 0;
+  };
+  /* game me movement par: speed = base * GodPanel.speedMul();  fly ON ho to gravity band karo (GodPanel.flying()) */
+  P.speedMul = function () { return P.on && P.opt.run ? ((P.cfg && P.cfg.runMul) || 2) : 1; };
+  /* Store/buy: price check me  var price = GodPanel.freeStore() ? 0 : item.price;  (Free store ON = sab free, paise/diamond kam nahi hote) */
+  P.freeStore = function () { return P.on && P.opt.free; };
+  P.flying = function () { return P.on && P.opt.fly; };
+  /* har frame: GodPanel.tick(dt, player.position)  -> fly me upar/niche ke button se y badalta hai */
+  P.tick = function (dt, pos) { if (P.flying() && pos) pos.y += P.vy * dt * ((P.cfg && P.cfg.flySpeed) || 8); };
+
+  P.makeButton = function () {
+    var b = document.createElement('button'); b.type = 'button';
+    function lab() { b.textContent = 'Panel: ' + (P.on ? 'ON (band karne ko dabao)' : 'OFF (password se on)'); }
+    lab(); b.addEventListener('click', function () { P.toggle(lab); }); return b;
+  };
+
+  /* chhupa hua tap-zone (top-left kone me): 3 sec ke andar 7 baar tap = password box (panel on/off) */
+  P.hotspot = function (onChange) {
+    var d = document.createElement('div'), n = 0, tm = 0;
+    d.style.cssText = 'position:fixed;left:0;top:0;width:56px;height:56px;z-index:60;background:transparent';
+    d.addEventListener('click', function () { n++; clearTimeout(tm); tm = setTimeout(function () { n = 0; }, 3000); if (n >= 7) { n = 0; P.toggle(onChange); } });
+    document.body.appendChild(d); return d;
+  };
+
+  /* Game khulte hi side me ek chhota gola (circle) button dikhta hai. Dabao -> password -> menu.
+     Menu khula ho to gola dabane se menu chhup/khul jata hai. Gola ungli se kheench kar kahin bhi rakh sakte ho. */
+  P.button = function () {
+    if (document.getElementById('gp-fab')) return;
+    var b = document.createElement('div'); b.id = 'gp-fab'; b.textContent = 'P';
+    b.style.cssText = 'position:fixed;left:8px;top:110px;width:40px;height:40px;border-radius:50%;z-index:997;background:rgba(20,10,35,.65);border:2px solid #7dff9a;color:#7dff9a;font:bold 16px system-ui,sans-serif;display:flex;align-items:center;justify-content:center;touch-action:none;user-select:none;-webkit-user-select:none;opacity:.8';
+    var sx = 0, sy = 0, ox = 0, oy = 0, moved = false, down = false;
+    function pt(e) { var t = (e.touches && e.touches[0]) || (e.changedTouches && e.changedTouches[0]) || e; return [t.clientX, t.clientY]; }
+    function st(e) { var q = pt(e); sx = q[0]; sy = q[1]; ox = b.offsetLeft; oy = b.offsetTop; moved = false; down = true; e.preventDefault(); }
+    function mv(e) { if (!down) return; var q = pt(e); if (Math.abs(q[0] - sx) + Math.abs(q[1] - sy) > 8) moved = true; if (moved) { b.style.left = Math.max(0, Math.min(innerWidth - 40, ox + q[0] - sx)) + 'px'; b.style.top = Math.max(0, Math.min(innerHeight - 40, oy + q[1] - sy)) + 'px'; } e.preventDefault(); }
+    function en(e) {
+      if (!down) return; down = false; e.preventDefault(); if (moved) return;
+      if (!P.on) { P.toggle(); return; }
+      var m = document.getElementById('gp-menu'); if (m) m.style.display = m.style.display === 'none' ? 'grid' : 'none';
+    }
+    b.addEventListener('touchstart', st, { passive: false }); b.addEventListener('touchmove', mv, { passive: false }); b.addEventListener('touchend', en, { passive: false });
+    b.addEventListener('mousedown', st); window.addEventListener('mousemove', mv); window.addEventListener('mouseup', en);
+    document.body.appendChild(b); return b;
+  };
+
+  P.clear = function () { if (P.ctx) P.ctx.clearRect(0, 0, P.cv.width, P.cv.height); };
+
+  function proj(x, y, z, w, h) {
+    var v = (P._v = P._v || new P.cfg.THREE.Vector3()); v.set(x, y, z).project(P.cfg.camera);
+    return v.z > 1 ? null : [(v.x * 0.5 + 0.5) * w, (-v.y * 0.5 + 0.5) * h];
+  }
+
+  P.draw = function () {
+    if (!P.cfg) return;
+    var w = innerWidth, h = innerHeight, c = P.ctx;
+    if (P.cv.width !== w || P.cv.height !== h) { P.cv.width = w; P.cv.height = h; }
+    c.clearRect(0, 0, w, h); if (!P.on || !P.opt.esp) return;
+    var cam = P.cfg.camera; cam.updateMatrixWorld(true);
+    var me = P.cfg.getPlayer(), list = P.cfg.getEnemies();
+    c.font = 'bold 11px system-ui,sans-serif'; c.textAlign = 'left'; c.fillStyle = '#7dff9a'; c.fillText('PANEL ON', 8, 56); c.textAlign = 'center';
+    for (var i = 0; i < list.length; i++) {
+      var e = list[i]; if (!e.alive) continue;
+      var t = proj(e.x, e.y + P.cfg.height, e.z, w, h), f = proj(e.x, e.y - 0.05, e.z, w, h); if (!t || !f) continue;
+      var bh = f[1] - t[1]; if (bh < 4) continue; var bw = bh * 0.5;
+      var d = Math.round(Math.hypot(e.x - me.x, e.y - me.y, e.z - me.z));
+      c.lineWidth = 2; c.strokeStyle = '#ff2a2a'; c.strokeRect(t[0] - bw / 2, t[1], bw, bh);
+      var hd = proj(e.x, e.y + P.cfg.headY, e.z, w, h); if (hd) { c.fillStyle = '#ff2a2a'; c.beginPath(); c.arc(hd[0], hd[1], Math.max(2, bh * 0.04), 0, 6.283); c.fill(); }
+      var tx = (e.name || 'Enemy') + ' · ' + d + 'm';
+      c.lineWidth = 3; c.strokeStyle = 'rgba(0,0,0,.85)'; c.strokeText(tx, t[0], t[1] - 4); c.fillStyle = '#fff'; c.fillText(tx, t[0], t[1] - 4);
+    }
+  };
+
+  /* sabse paas (crosshair ke) enemy ka head point deta hai. Panel off ho to null. */
+  P.target = function (maxAng, maxDist) {
+    if (!P.on || !P.opt.aim || !P.cfg) return null; maxAng = maxAng || 0.9; maxDist = maxDist || 130;
+    var cam = P.cfg.camera, T = P.cfg.THREE; cam.updateMatrixWorld(true);
+    var o = (P._o = P._o || new T.Vector3()), dir = (P._d = P._d || new T.Vector3());
+    cam.getWorldPosition(o); cam.getWorldDirection(dir);
+    var list = P.cfg.getEnemies(), best = null, ba = maxAng;
+    for (var i = 0; i < list.length; i++) {
+      var e = list[i]; if (!e.alive) continue;
+      var hx = e.x, hy = e.y + P.cfg.headY, hz = e.z, dx = hx - o.x, dy = hy - o.y, dz = hz - o.z, len = Math.hypot(dx, dy, dz);
+      if (len < 0.5 || len > maxDist) continue;
+      var ang = Math.acos(Math.max(-1, Math.min(1, (dx * dir.x + dy * dir.y + dz * dir.z) / len)));
+      if (ang < ba) { ba = ang; best = { ref: e.ref, enemy: e, head: { x: hx, y: hy, z: hz }, dist: len }; }
+    }
+    return best;
+  };
+
+  /* optional: fire dabe hone par camera ko head ki taraf ghumata hai (yaw/pitch convention upar likha hai) */
+  P.steer = function (dt, yaw, pitch, set) {
+    var t = P.target(); if (!t) return;
+    var o = P._o, dx = t.head.x - o.x, dy = t.head.y - o.y, dz = t.head.z - o.z, len = Math.hypot(dx, dy, dz);
+    var ty = Math.atan2(-dx, -dz), tp = Math.max(-0.5, Math.min(1.3, Math.asin(-dy / len))), k = Math.min(1, dt * 14);
+    var dyaw = ty - yaw; dyaw = Math.atan2(Math.sin(dyaw), Math.cos(dyaw));
+    set(yaw + dyaw * k, pitch + (tp - pitch) * k);
+  };
+
+  root.GodPanel = P;
+})(typeof window !== 'undefined' ? window : globalThis);
+
+</script>
+<script>
+(function () {
+  var $ = function (i) { return document.getElementById(i); }, KEY = 'pvpn-cfg', unlocked = false;
+  var F = ['host', 'port', 'user', 'pass', 'udp', 'mtu', 'excl'], cfg = { host: '127.0.0.1', port: '1080', udp: 'udp', mtu: '8500' };
+  try { var s = JSON.parse(localStorage.getItem(KEY) || 'null'); if (s) for (var k in s) cfg[k] = s[k]; } catch (e) {}
+  F.forEach(function (k) { if (cfg[k] != null) $(k).value = cfg[k]; });
+  GodPanel._ui(); /* panel ka password box */
+
+  function gate(fn) { if (unlocked) return fn(); GodPanel.ask(function (ok) { if (ok) { unlocked = true; fn(); } }); }
+  function save() { F.forEach(function (k) { cfg[k] = $(k).value.trim(); }); try { localStorage.setItem(KEY, JSON.stringify(cfg)); } catch (e) {} }
+  var B = window.HevTunnel, running = false;
+  function fmt(n) { return n > 1048576 ? (n / 1048576).toFixed(1) + ' MB' : (n / 1024).toFixed(0) + ' KB'; }
+
+  function poll() {
+    if (!B) { $('st').textContent = 'Native bridge nahi mila (ye page APK ke andar chalna chahiye)'; return; }
+    try {
+      var s = JSON.parse(B.status()); running = s.running;
+      $('big').textContent = running ? 'DISCONNECT' : 'CONNECT'; $('big').className = running ? 'on' : '';
+      $('st').textContent = running ? 'Connected — background me chal raha hai' : 'Band';
+      $('stats').textContent = running ? '↑ ' + fmt(s.tx) + '   ↓ ' + fmt(s.rx) : '';
+      $('err').textContent = s.err || '';
+    } catch (e) {}
+  }
+  setInterval(poll, 1000); poll();
+
+  $('big').onclick = function () {
+    if (!B) return;
+    gate(function () {
+      if (running) { B.stop(); return; }
+      save();
+      if (!/^[0-9a-fA-F:.]+$/.test(cfg.host)) { $('err').textContent = 'Server IP address daalo (hostname nahi)'; return; }
+      B.start(cfg.host, parseInt(cfg.port) || 1080, cfg.user || '', cfg.pass || '', cfg.udp === 'tcp' ? 'tcp' : 'udp', parseInt(cfg.mtu) || 8500, cfg.excl || '');
+    });
+  };
+  F.forEach(function (k) { $(k).addEventListener('focus', function () { if (!unlocked) { this.blur(); gate(function () {}); } }); $(k).addEventListener('change', save); });
+  $('batt').onclick = function () { if (B) B.batteryOptOff(); };
+  $('lock').onclick = function () { unlocked = false; $('err').textContent = 'Panel locked'; };
+})();
+</script></body></html>
